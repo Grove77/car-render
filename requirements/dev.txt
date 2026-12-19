@@ -1,0 +1,11 @@
+# Local development and tests on any machine, no GPU needed (Python 3.8 or newer).
+#   python -m venv .venv && .venv/bin/pip install -r requirements/dev.txt && .venv/bin/python -m pytest tests
+numpy<2
+opencv-python-headless
+Pillow
+aiohttp
+imageio[ffmpeg]
+pytest
+# Optional: lets tests/test_df_model.py run the DrivingForward networks on CPU with random weights.
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   pip install e3nn==0.4.0 einops==0.7.0 jaxtyping==0.2.19 PyYAML

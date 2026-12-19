@@ -1,0 +1,17 @@
+# Environment of the splat worker (DrivingForward). Python 3.8.
+# Install torch first, exactly as DrivingForward pins it:
+#   pip install torch==1.12.0 torchvision==0.13.0 --index-url https://download.pytorch.org/whl/cu113
+# Versions below are DrivingForward's own pins, reduced to what single-frame inference
+# imports. Its dataset stack (dgp, packnet data loaders, pytorch3d) is not needed.
+numpy==1.24.4
+Pillow==9.5.0
+PyYAML==6.0.1
+einops==0.7.0
+e3nn==0.4.0
+jaxtyping==0.2.19
+typeguard==4.3.0
+opt-einsum-fx==0.1.4
+opt_einsum==3.4.0
+scipy==1.10.1
+sympy==1.13.3
+gdown

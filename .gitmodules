@@ -1,0 +1,6 @@
+[submodule "third_party/DrivingForward"]
+	path = third_party/DrivingForward
+	url = https://github.com/fangzhou2000/DrivingForward
+[submodule "third_party/Difix3D"]
+	path = third_party/Difix3D
+	url = https://github.com/nv-tlabs/Difix3D.git

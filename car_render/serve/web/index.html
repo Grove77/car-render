@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chase view</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d0f12; color: #d9dde3; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px; display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 20px; }
+  .stage { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; }
+  .stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  #front { position: absolute; right: 12px; top: 12px; width: 24%; height: auto; border-radius: 6px; border: 1px solid #ffffff40; }
+  #status { position: absolute; left: 12px; top: 12px; padding: 3px 10px; border-radius: 999px; background: #000000a0; font-size: 12px; }
+  #status.live::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #39d27a; }
+  #status.down::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #e5534b; }
+  aside h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #8b949e; }
+  aside section { margin-bottom: 22px; }
+  dl { margin: 0; display: grid; grid-template-columns: 1fr auto; row-gap: 4px; }
+  dt { color: #9aa4b1; } dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+  .big { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .big small { font-size: 13px; font-weight: 400; color: #9aa4b1; margin-left: 4px; }
+  #error { color: #ff938a; white-space: pre-wrap; word-break: break-word; }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="stage">
+    <img id="view" alt="Generated chase view of the car">
+    <img id="front" alt="Front camera input">
+    <div id="status" class="down">connecting</div>
+  </div>
+  <aside>
+    <section>
+      <h2>Speed</h2>
+      <div class="big"><span id="fps">–</span><small>frames/s</small></div>
+      <div class="big"><span id="delay">–</span><small>ms behind the cameras</small></div>
+    </section>
+    <section>
+      <h2>Time per stage (ms)</h2>
+      <dl id="stages"></dl>
+    </section>
+    <section>
+      <h2>Scene</h2>
+      <dl>
+        <dt>Seen by cameras</dt><dd id="coverage">–</dd>
+        <dt>3D rebuild</dt><dd id="build">–</dd>
+        <dt>Camera sets skipped</dt><dd id="dropped">–</dd>
+        <dt>Recording time</dt><dd id="feedtime">–</dd>
+        <dt>Output size</dt><dd id="size">–</dd>
+      </dl>
+    </section>
+    <section><div id="error"></div></section>
+  </aside>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const stageNames = { decode: "Read cameras", send: "Send to 3D model", render: "Render chase view",
+                     fill: "Fill holes", repaint: "Repaint", steady: "Steady frames", encode: "Encode" };
+const urls = { view: null, front: null };
+let lastFrameAt = 0;
+
+function show(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const img = $(name);
+  img.onload = () => { if (urls[name]) URL.revokeObjectURL(urls[name]); urls[name] = url; };
+  img.src = url;
+}
+
+function onMessage(buffer) {
+  const headerLength = new DataView(buffer).getUint32(0, true);
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headerLength)));
+  let offset = 4 + headerLength;
+  for (const image of header.images) {
+    show(image.name, new Blob([new Uint8Array(buffer, offset, image.bytes)], { type: "image/jpeg" }));
+    offset += image.bytes;
+  }
+  lastFrameAt = performance.now();
+  $("fps").textContent = header.fps.toFixed(1);
+  $("delay").textContent = Math.round(header.delay_ms);
+  $("coverage").textContent = Math.round(header.coverage * 100) + "%";
+  $("build").textContent = Math.round(header.scene_build_ms) + " ms";
+  $("dropped").textContent = header.dropped_camera_sets;
+  $("feedtime").textContent = header.feed_time_s.toFixed(1) + " s";
+  $("size").textContent = header.size.join(" × ");
+  const stages = $("stages");
+  stages.replaceChildren();
+  for (const [key, ms] of Object.entries(header.stages_ms)) {
+    const dt = document.createElement("dt"); dt.textContent = stageNames[key] || key;
+    const dd = document.createElement("dd"); dd.textContent = ms.toFixed(1);
+    stages.append(dt, dd);
+  }
+}
+
+function setStatus(live, text) {
+  const el = $("status");
+  el.className = live ? "live" : "down";
+  el.textContent = text;
+}
+
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => setStatus(false, "waiting for the first frame");
+  ws.onmessage = (event) => { onMessage(event.data); setStatus(true, "live"); $("error").textContent = ""; };
+  ws.onclose = () => { setStatus(false, "disconnected, retrying"); setTimeout(connect, 1500); };
+}
+
+// If frames stop, ask the server why.
+setInterval(async () => {
+  if (performance.now() - lastFrameAt < 3000) return;
+  try {
+    const health = await (await fetch("/health")).json();
+    if (health.error) { setStatus(false, "stopped"); $("error").textContent = "The renderer stopped: " + health.error; }
+    else if (!health.running) setStatus(false, "recording finished");
+  } catch (_) { /* server unreachable: the socket handler already shows that */ }
+}, 3000);
+
+connect();
+</script>
+</body>
+</html>
