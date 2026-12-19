@@ -66,6 +66,13 @@ def _load_strict(net, path: Path, name: str):
         state = state["state_dict"]
     if state and all(k.startswith("module.") for k in state):
         state = {k[len("module."):]: v for k, v in state.items()}
+    _match_conv_kernels(net, state, name)
+    own = net.state_dict()
+    mismatched = ["%s: checkpoint %s, model %s" % (k, tuple(v.shape), tuple(own[k].shape))
+                  for k, v in state.items() if k in own and tuple(v.shape) != tuple(own[k].shape)]
+    if mismatched:
+        raise RuntimeError("%s checkpoint %s does not fit the model code (%d tensors):\n  %s"
+                           % (name, path, len(mismatched), "\n  ".join(mismatched)))
     result = net.load_state_dict(state, strict=False)
     if result.missing_keys:
         raise RuntimeError("%s checkpoint %s lacks %d weights, e.g. %s"
@@ -73,6 +80,35 @@ def _load_strict(net, path: Path, name: str):
     if result.unexpected_keys:
         _log("%s: ignored %d extra checkpoint entries, e.g. %s"
              % (name, len(result.unexpected_keys), result.unexpected_keys[:3]))
+
+
+def _match_conv_kernels(net, state: dict, name: str) -> None:
+    """Rebuild convolutions whose kernel size differs from the checkpoint's.
+
+    The released gs_net.pth has a 3x3 shortcut convolution where the released code builds
+    a 1x1 one. Same channels and stride, "same" padding, so the output size is unchanged.
+    """
+    import torch
+
+    modules = dict(net.named_modules())
+    for key, value in state.items():
+        if not key.endswith(".weight") or value.dim() != 4:
+            continue
+        conv = modules.get(key[: -len(".weight")])
+        if not isinstance(conv, torch.nn.Conv2d):
+            continue
+        shape = tuple(value.shape)
+        if shape == tuple(conv.weight.shape) or shape[:2] != tuple(conv.weight.shape[:2]):
+            continue
+        kernel = shape[2:]
+        new = torch.nn.Conv2d(conv.in_channels, conv.out_channels, kernel, stride=conv.stride,
+                              padding=(kernel[0] // 2, kernel[1] // 2), dilation=conv.dilation,
+                              groups=conv.groups, bias=conv.bias is not None)
+        new = new.to(conv.weight.device)
+        parent_name, _, child = key[: -len(".weight")].rpartition(".")
+        setattr(modules[parent_name] if parent_name else net, child, new)
+        _log("%s: %s uses a %dx%d kernel in the checkpoint, %dx%d in the code; using the checkpoint's"
+             % (name, key[: -len(".weight")], kernel[0], kernel[1], conv.kernel_size[0], conv.kernel_size[1]))
 
 
 def load_config(df_root: Path) -> dict:

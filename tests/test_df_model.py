@@ -72,6 +72,30 @@ def test_missing_weights_are_an_error(backend, tmp_path):
         df_model._load_strict(backend.gs_net, tmp_path / "nope.pth", "gs_net")
 
 
+def test_released_gs_net_kernel_mismatch_loads(tmp_path):
+    from car_render.splat import df_model
+    from models.gaussian import GaussianNetwork
+
+    # The released gs_net.pth has a 3x3 kernel here; the released code builds a 1x1 one.
+    key = "depth_encoder.res3.0.downsample.0.weight"
+    state = GaussianNetwork(rgb_dim=3, depth_dim=1).state_dict()
+    assert tuple(state[key].shape) == (96, 48, 1, 1)
+    state[key] = torch.randn(96, 48, 3, 3)
+    torch.save(state, str(tmp_path / "gs_net.pth"))
+
+    net = GaussianNetwork(rgb_dim=3, depth_dim=1).eval()
+    df_model._load_strict(net, tmp_path / "gs_net.pth", "gs_net")
+    assert torch.equal(net.state_dict()[key], state[key])
+    x = torch.randn(1, 48, 88, 160)
+    assert net.depth_encoder.res3(x).shape == (1, 96, 44, 80)
+
+    # Any other kind of mismatch is still an error, listing every offending tensor.
+    state[key] = torch.randn(96, 40, 3, 3)
+    torch.save(state, str(tmp_path / "gs_net.pth"))
+    with pytest.raises(RuntimeError, match="does not fit the model code"):
+        df_model._load_strict(GaussianNetwork(rgb_dim=3, depth_dim=1), tmp_path / "gs_net.pth", "gs_net")
+
+
 def test_build_puts_every_pixel_on_its_own_camera_ray(backend, rig):
     mask = backend.mask
     backend.mask = torch.ones_like(mask)        # keep all pixels so they can be addressed by index
