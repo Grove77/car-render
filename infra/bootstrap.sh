@@ -34,11 +34,28 @@ NUSCENES_MINI_BYTES=4168148189
 
 # ---------------------------------------------------------------- 0. machine
 step "Checking the machine"
+IMAGE="nvidia/cuda:11.3.1-cudnn8-devel-ubuntu20.04"
+OS_NAME="$( (. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}") || echo unknown)"
+OS_ID="$( (. /etc/os-release 2>/dev/null && echo "${ID:-}-${VERSION_ID:-}") || true)"
+echo "system: $OS_NAME"
 command -v nvidia-smi >/dev/null || die "no NVIDIA driver (nvidia-smi not found)"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-command -v python3.8 >/dev/null || die "python3.8 not found: start from nvidia/cuda:11.3.1-cudnn8-devel-ubuntu20.04"
-command -v nvcc >/dev/null || die "CUDA compiler (nvcc) not found: use the -devel image, not -runtime"
-nvcc --version | grep -q "release 11\." || die "need CUDA 11.x to build for torch 1.12, found: $(nvcc --version | tail -n 1)"
+# An SSH session into a container (Vast.ai, RunPod) does not inherit the image's PATH.
+if ! command -v nvcc >/dev/null && [ -x /usr/local/cuda/bin/nvcc ]; then
+  export PATH="/usr/local/cuda/bin:$PATH"
+fi
+command -v nvcc >/dev/null || die "CUDA compiler (nvcc) not found on $OS_NAME: start the machine from $IMAGE (a -devel image, not -runtime)"
+NVCC_VERSION="$(nvcc --version)"
+case "$NVCC_VERSION" in
+  *"release 11."*) ;;
+  *) die "need CUDA 11.x to build for torch 1.12, found: $(printf '%s\n' "$NVCC_VERSION" | grep -i release || true). Start the machine from $IMAGE" ;;
+esac
+export CUDA_HOME="${CUDA_HOME:-$(dirname "$(dirname "$(command -v nvcc)")")}"
+echo "CUDA compiler: $(printf '%s\n' "$NVCC_VERSION" | grep -i release) in $CUDA_HOME"
+# Python 3.8 is installed below from Ubuntu 20.04's own packages (the CUDA image ships no Python).
+if ! command -v python3.8 >/dev/null && [ "$OS_ID" != "ubuntu-20.04" ]; then
+  die "this machine runs $OS_NAME, which has no python3.8 package. Start the machine from $IMAGE"
+fi
 
 # ---------------------------------------------------------------- 1. system packages
 step "Installing system packages"
@@ -47,7 +64,12 @@ if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
 export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update -y
 $SUDO apt-get install -y --no-install-recommends \
-  git wget unzip ffmpeg ca-certificates build-essential python3.8-venv python3.8-dev libgl1 libglib2.0-0
+  git wget unzip ffmpeg ca-certificates build-essential libgl1 libglib2.0-0
+if [ "$OS_ID" = "ubuntu-20.04" ]; then
+  $SUDO apt-get install -y --no-install-recommends python3.8 python3.8-venv python3.8-dev
+fi
+command -v python3.8 >/dev/null || die "python3.8 is still missing after installing packages"
+python3.8 -c "import venv, ensurepip" 2>/dev/null || die "python3.8 has no venv module: install the python3.8-venv package"
 
 # ---------------------------------------------------------------- 2. model source code
 step "Fetching DrivingForward and Difix3D sources"
@@ -65,7 +87,8 @@ envs/splat/bin/python -m pip install --quiet --upgrade pip wheel "setuptools<70"
 envs/splat/bin/pip install --quiet torch==1.12.0 torchvision==0.13.0 --index-url https://download.pytorch.org/whl/cu113
 envs/splat/bin/pip install --quiet -r requirements/splat.txt
 if ! envs/splat/bin/python -c "import diff_gaussian_rasterization" 2>/dev/null; then
-  envs/splat/bin/pip install "$GS/submodules/diff-gaussian-rasterization"
+  # The build script imports torch, so it has to see this environment's packages.
+  envs/splat/bin/pip install --no-build-isolation "$GS/submodules/diff-gaussian-rasterization"
 fi
 envs/splat/bin/python - <<'PY'
 import torch, diff_gaussian_rasterization
