@@ -23,7 +23,8 @@ class IpmBackend:
     def describe(self) -> dict:
         return {"backend": self.name}
 
-    def build(self, images: np.ndarray, K: np.ndarray, cam2ego: np.ndarray) -> dict:
+    def build(self, images: np.ndarray, K: np.ndarray, cam2ego: np.ndarray,
+              ego2global=None, stamp_us=None) -> dict:
         points, colors, sizes = [], [], []
         n, h, w, _ = images.shape
         s = self.stride

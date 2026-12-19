@@ -11,6 +11,7 @@ import os
 import sys
 import types
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 
@@ -131,8 +132,11 @@ class DrivingForwardBackend:
     name = "drivingforward"
 
     def __init__(self, df_root: str, weights: str, device: str = "cuda", fp16: bool = False,
-                 min_footprint: float = 0.5, min_opacity: float = 0.0, zfar: float = 200.0):
+                 min_footprint: float = 0.5, min_opacity: float = 0.0, zfar: float = 200.0,
+                 edge_threshold: float = 0.08, road_memory: float = 12.0):
         import torch
+
+        from . import df_scene
 
         self.torch = torch
         self.device = torch.device(device)
@@ -140,6 +144,11 @@ class DrivingForwardBackend:
         self.min_footprint = min_footprint
         self.min_opacity = min_opacity
         self.zfar = zfar
+        self.edge_threshold = float(edge_threshold)
+        self.road_memory = float(road_memory)
+        self._scene = df_scene
+        self.memory = df_scene.GroundMemory(radius=self.road_memory) if self.road_memory > 0 else None
+        self._builds = 0
 
         df_root = Path(df_root)
         _prepare_imports(df_root)
@@ -186,9 +195,12 @@ class DrivingForwardBackend:
 
     def describe(self) -> dict:
         return {"backend": self.name, "input_size": [self.width, self.height], "fp16": self.fp16,
-                "min_footprint": self.min_footprint}
+                "min_footprint": self.min_footprint, "edge_threshold": self.edge_threshold,
+                "road_memory": self.road_memory}
 
-    def build(self, images: np.ndarray, K: np.ndarray, cam2ego: np.ndarray) -> dict:
+    def build(self, images: np.ndarray, K: np.ndarray, cam2ego: np.ndarray,
+              ego2global: Optional[np.ndarray] = None, stamp_us: Optional[int] = None) -> dict:
+        """Gaussians in the car frame. The car's pose and the time are needed for road memory."""
         torch = self.torch
         F = torch.nn.functional
         n, h, w, _ = images.shape
@@ -251,13 +263,33 @@ class DrivingForwardBackend:
             keep = (flat_depth > 0) & (self.mask.reshape(n, -1) > 0.5)
             if self.min_opacity > 0:
                 keep &= opacity[..., 0] >= self.min_opacity
-            return {
+            edges = 0
+            if self.edge_threshold > 0:
+                # Pixels on an object's outline get a depth between the object and what is
+                # behind it, and show up from a new viewpoint as streaks in mid-air. Drop them,
+                # except on the road, where a steep depth change is just the shallow view angle.
+                streak = self._scene.depth_edge_mask(depth, self.edge_threshold).reshape(n, -1)
+                streak &= ~self._scene.near_ground(xyz)
+                edges = int((streak & keep).sum())
+                keep &= ~streak
+            scene = {
                 "xyz": xyz[keep].contiguous(),
                 "rot": rot[keep].contiguous(),
                 "scale": scale[keep].contiguous(),
                 "opacity": opacity[keep].contiguous(),
                 "sh": sh[keep].contiguous(),
             }
+            remembered = 0
+            if self.memory is not None and ego2global is not None and stamp_us is not None:
+                extra = self.memory.update(scene, ego2global, stamp_us)
+                if extra is not None:
+                    remembered = int(extra["xyz"].shape[0])
+                    scene = {k: torch.cat([scene[k], extra[k]]) for k in self._scene.KEYS}
+            if self._builds % 50 == 0:
+                _log("scene %d: %d Gaussians, %d dropped at depth edges, %d remembered road"
+                     % (self._builds, scene["xyz"].shape[0], edges, remembered))
+            self._builds += 1
+            return scene
 
     def _rasterize(self, scene: dict, settings, shs=None, colors=None):
         xyz = scene["xyz"]

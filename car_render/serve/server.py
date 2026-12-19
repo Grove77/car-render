@@ -143,6 +143,12 @@ def add_pipeline_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--compile", action="store_true", help="torch.compile the repaint UNet (slow first frames)")
     parser.add_argument("--min-footprint", type=float, default=0.5,
                         help="minimum Gaussian size as a fraction of its source pixel (0 = model output as is)")
+    parser.add_argument("--edge-threshold", type=float, default=0.08,
+                        help="drop 3D points where depth jumps by more than this fraction between "
+                             "neighbouring pixels, which removes streaks at object outlines (0 = keep all)")
+    parser.add_argument("--road-memory", type=float, default=12.0,
+                        help="remember the road within this many metres of the car to fill the area "
+                             "the cameras cannot see (0 = off)")
     parser.add_argument("--temporal-keep", type=float, default=0.65,
                         help="share of the previous frame kept where frames agree (0 = off)")
     parser.add_argument("--width", type=int, default=512)
@@ -166,7 +172,10 @@ def make_composer(args: argparse.Namespace) -> ViewComposer:
 
 
 def make_splat(args: argparse.Namespace) -> SplatClient:
-    options = {"min_footprint": args.min_footprint} if args.backend == "drivingforward" else {}
+    options = {}
+    if args.backend == "drivingforward":
+        options = {"min_footprint": args.min_footprint, "edge_threshold": args.edge_threshold,
+                   "road_memory": args.road_memory}
     # The flat-road stand-in needs no special environment; run it under this interpreter.
     return SplatClient(args.backend, options, python=sys.executable if args.backend == "ipm" else None)
 

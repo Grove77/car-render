@@ -44,7 +44,9 @@ def backend(tmp_path_factory):
     weights = tmp_path_factory.mktemp("weights")
     torch.save(DepthNetwork(df_model.load_config(paths.DF_ROOT)).state_dict(), str(weights / "depth_net.pth"))
     torch.save(GaussianNetwork(rgb_dim=3, depth_dim=1).state_dict(), str(weights / "gs_net.pth"))
-    model = df_model.DrivingForwardBackend(str(paths.DF_ROOT), str(weights), device="cpu", min_footprint=0.5)
+    # Scene clean-up off: these tests address Gaussians by the pixel they came from.
+    model = df_model.DrivingForwardBackend(str(paths.DF_ROOT), str(weights), device="cpu", min_footprint=0.5,
+                                           edge_threshold=0.0, road_memory=0.0)
     model.weights_dir = weights
     return model
 
@@ -139,6 +141,30 @@ def test_build_drops_the_cars_own_body(backend, rig):
     assert scene["xyz"].shape[0] == usable
     with pytest.raises(ValueError, match="expected 6 images of 640x352"):
         backend.build(rig.images[:, ::2, ::2], rig.K, rig.cam2ego)
+
+
+def test_build_with_edge_dropping_and_road_memory(backend, rig, fake_dataset):
+    """Plumbing only (the weights are random): the clean-up steps run inside build()."""
+    from car_render.splat import df_scene
+
+    feed = NuScenesFeed(fake_dataset["root"])
+    later = feed.load_rig(rig.stamp_us + 400_000)
+    plain = backend.build(rig.images, rig.K, rig.cam2ego)["xyz"].shape[0]
+    backend.edge_threshold, backend.memory = 0.08, df_scene.GroundMemory(radius=12.0)
+    try:
+        first = backend.build(rig.images, rig.K, rig.cam2ego, ego2global=rig.ego2global, stamp_us=rig.stamp_us)
+        assert 0 < first["xyz"].shape[0] <= plain
+        second = backend.build(later.images, later.K, later.cam2ego, ego2global=later.ego2global,
+                               stamp_us=later.stamp_us)
+        count = second["xyz"].shape[0]
+        assert second["rot"].shape == (count, 4) and second["scale"].shape == (count, 3)
+        assert second["opacity"].shape == (count, 1) and second["sh"].shape == (count, 25, 3)
+        for value in second.values():
+            assert torch.isfinite(value).all()
+        # Without a pose the memory is left alone and the scene is still built.
+        assert backend.build(rig.images, rig.K, rig.cam2ego)["xyz"].shape[0] == first["xyz"].shape[0]
+    finally:
+        backend.edge_threshold, backend.memory = 0.0, None
 
 
 def test_batched_sh_rotation_equals_upstream_per_camera(backend, rig):

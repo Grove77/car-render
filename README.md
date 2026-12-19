@@ -105,6 +105,8 @@ The page shows frames per second, how far the picture lags behind the cameras, a
 | --- | --- |
 | `--repaint difix` / `difix_ref` / `none` | Difix alone, Difix with the front camera as a reference image, or no repaint |
 | `--min-footprint 0.5` | Minimum size of each Gaussian relative to its source pixel. Raise it if the chase view is speckled with gaps, set 0 for the model's output as is |
+| `--edge-threshold 0.08` | Drops 3D points where depth jumps between neighbouring pixels. These sit on object outlines and show up as streaks from the chase view. Lower removes more, 0 keeps everything |
+| `--road-memory 12` | Remembers the road within this many metres of the car, to fill the area next to and under the car that no camera sees. 0 turns it off |
 | `--temporal-keep 0.65` | How much of the previous frame is kept where frames agree. 0 turns steadying off |
 | `--fp16`, `--compile` | Half precision and `torch.compile` for the repaint model |
 | `--width 512 --height 288` | Output size. Difix cost grows with pixel count |

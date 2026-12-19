@@ -56,12 +56,14 @@ class _Worker:
     def _build(self, header: dict, arrays: dict) -> dict:
         with self._build_lock:
             start = time.perf_counter()
-            data = self.backend.build(arrays["images"], arrays["K"], arrays["cam2ego"])
+            ego2global = np.array(arrays["ego2global"], dtype=np.float64)
+            data = self.backend.build(arrays["images"], arrays["K"], arrays["cam2ego"],
+                                      ego2global=ego2global, stamp_us=int(header["stamp_us"]))
             build_ms = (time.perf_counter() - start) * 1000.0
             self.seq += 1
             scene = {
                 "data": data,
-                "ego2global": np.array(arrays["ego2global"], dtype=np.float64),
+                "ego2global": ego2global,
                 "stamp_us": int(header["stamp_us"]),
                 "oldest_us": int(header["oldest_us"]),
                 "seq": self.seq,
