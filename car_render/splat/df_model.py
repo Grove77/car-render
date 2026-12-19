@@ -176,6 +176,13 @@ class DrivingForwardBackend:
             masks.append(np.asarray(mask.resize((self.width, self.height), resample), dtype=np.float32) / 255.0)
         self.mask = torch.from_numpy(np.stack(masks))[None, :, None].to(self.device)   # [1, 6, 1, H, W]
         _log("ready: %dx%d input, weights from %s" % (self.width, self.height, weights))
+        if self.device.type == "cuda":
+            major, minor = torch.cuda.get_device_capability(self.device)
+            _log("GPU: %s (compute capability %d.%d), torch %s, CUDA %s"
+                 % (torch.cuda.get_device_name(self.device), major, minor, torch.__version__, torch.version.cuda))
+            if (major, minor) > (8, 6):
+                _log("warning: torch %s was built for GPUs up to compute capability 8.6 (RTX 30 / A6000); "
+                     "this card is newer and may fail inside CUDA libraries" % torch.__version__)
 
     def describe(self) -> dict:
         return {"backend": self.name, "input_size": [self.width, self.height], "fp16": self.fp16,
@@ -281,7 +288,7 @@ class DrivingForwardBackend:
             # Second pass with constant "colours" (1, camera depth, 0): over a black background
             # the first channel comes out as coverage and the second as coverage-weighted depth.
             xyz = scene["xyz"]
-            z = xyz @ view[2, :3] + view[2, 3]
+            z = (xyz * view[2, :3]).sum(dim=1) + view[2, 3]
             aux = torch.stack([torch.ones_like(z), z, torch.zeros_like(z)], dim=1)
             aux = self._rasterize(scene, settings, colors=aux)
             alpha = aux[0].clamp(0, 1)
