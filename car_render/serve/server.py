@@ -149,6 +149,15 @@ def add_pipeline_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--road-memory", type=float, default=12.0,
                         help="remember the road within this many metres of the car to fill the area "
                              "the cameras cannot see (0 = off)")
+    parser.add_argument("--road-fill", type=float, default=0.6,
+                        help="grow road points to this fraction of the distance to their neighbours, "
+                             "so the road is solid when seen from above (0 = off)")
+    parser.add_argument("--max-view-angle", type=float, default=78.0,
+                        help="drop surfaces (other than the road) that their camera saw at more than this "
+                             "many degrees off head-on; these smear into stripes (0 = keep all)")
+    parser.add_argument("--repaint-strength", type=int, default=199,
+                        help="Difix timestep, 1-999: how large a correction its single step makes. It was "
+                             "trained at 199; higher changes the picture more (experimental)")
     parser.add_argument("--temporal-keep", type=float, default=0.65,
                         help="share of the previous frame kept where frames agree (0 = off)")
     parser.add_argument("--width", type=int, default=512)
@@ -167,7 +176,7 @@ def make_composer(args: argparse.Namespace) -> ViewComposer:
                         hfov_deg=args.hfov)
     repaint_options = {}
     if args.repaint in ("difix", "difix_ref"):
-        repaint_options = {"fp16": args.fp16, "compile_unet": args.compile}
+        repaint_options = {"fp16": args.fp16, "compile_unet": args.compile, "timestep": args.repaint_strength}
     return ViewComposer(chase, make_repainter(args.repaint, **repaint_options), temporal_keep=args.temporal_keep)
 
 
@@ -175,7 +184,8 @@ def make_splat(args: argparse.Namespace) -> SplatClient:
     options = {}
     if args.backend == "drivingforward":
         options = {"min_footprint": args.min_footprint, "edge_threshold": args.edge_threshold,
-                   "road_memory": args.road_memory}
+                   "road_memory": args.road_memory, "road_fill": args.road_fill,
+                   "max_view_angle": args.max_view_angle}
     # The flat-road stand-in needs no special environment; run it under this interpreter.
     return SplatClient(args.backend, options, python=sys.executable if args.backend == "ipm" else None)
 

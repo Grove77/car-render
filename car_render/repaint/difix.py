@@ -56,7 +56,9 @@ class DifixRepainter:
         self.uses_reference = with_reference
         self._torch = torch
         self._Image = Image
-        self._timestep = timestep
+        if not 1 <= int(timestep) <= 999:
+            raise ValueError("repaint strength (Difix timestep) must be 1-999, got %r" % timestep)
+        self._timestep = int(timestep)
         kwargs = {"trust_remote_code": True}
         if fp16:
             kwargs["torch_dtype"] = torch.float16

@@ -37,6 +37,51 @@ def test_depth_edges_are_found_but_smooth_surfaces_are_not():
     assert not edge[road[0, 0] < 30.0].any()
 
 
+def camera_points(depth_fn, h=60, w=100, f=50.0, height=1.5):
+    """Points seen by a camera 1.5 m above the road looking along +x (car frame)."""
+    v, u = torch.meshgrid(torch.arange(h) + 0.5, torch.arange(w) + 0.5, indexing="ij")
+    right = (u - w / 2) / f                 # camera x -> car -y
+    down = (v - h / 2) / f                  # camera y -> car -z
+    ray = torch.stack([torch.ones_like(right), -right, -down], dim=-1)
+    origin = torch.tensor([0.0, 0.0, height])
+    t = depth_fn(ray, origin)
+    return (origin + ray * t[..., None])[None], origin[None]
+
+
+def test_surface_shape_spacing_and_facing():
+    # Road: the ray hits z = 0. Seen at a grazing angle, neighbours far apart along x.
+    def road(ray, origin):
+        return torch.where(ray[..., 2] < -1e-3, -origin[2] / ray[..., 2].clamp(max=-1e-3), torch.full_like(ray[..., 0], 1e3))
+    xyz, origin = camera_points(road)
+    spacing, facing = df_scene.surface_shape(xyz, origin)
+    rows = slice(37, 43)                                # road roughly 6-10 m ahead
+    distance = xyz[0, rows, 50, 0]
+    assert ((distance > 5.5) & (distance < 11)).all()
+    # Row-to-row spacing on the road is about d^2 / (f h), much more than the column spacing d / f.
+    expected = distance ** 2 / (50.0 * 1.5)
+    assert torch.allclose(spacing[0, rows, 50], expected, rtol=0.25)
+    assert (facing[0, rows, 50] < 0.3).all()             # the road is seen at a grazing angle
+
+    # A wall straight ahead at 10 m is seen head-on; one alongside the car is seen edge-on.
+    def ahead(ray, origin):
+        return 10.0 / ray[..., 0]
+    xyz, origin = camera_points(ahead)
+    spacing, facing = df_scene.surface_shape(xyz, origin)
+    assert (facing[0, 22:38, 40:60] > 0.9).all()                     # centre of a 90-degree view
+    assert torch.allclose(spacing[0, 30, 50], torch.tensor(10.0 / 50.0), rtol=0.05)
+
+    def alongside(ray, origin):                        # wall at y = 3 m on the left
+        return torch.where(ray[..., 1] > 1e-3, 3.0 / ray[..., 1].clamp(min=1e-3), torch.full_like(ray[..., 0], 1e3))
+    xyz, origin = camera_points(alongside)
+    spacing, facing = df_scene.surface_shape(xyz, origin)
+    # Pixel column c looks atan((50 - c) / 50) away from the wall's direction; |cos| to the
+    # wall's normal is the sine of that.
+    angle = torch.atan((50 - (torch.arange(100) + 0.5)) / 50.0)
+    assert torch.allclose(facing[0, 30, 2:49], torch.sin(angle[2:49]), atol=1e-3)
+    assert (facing[0, 20:40, 40:49] < float(np.cos(np.radians(78)))).all()   # within 12 degrees: dropped
+    assert (facing[0, 20:40, 2:30] > float(np.cos(np.radians(78)))).all()    # seen more squarely: kept
+
+
 def test_near_ground_tolerance_grows_with_distance():
     xyz = torch.tensor([[2.0, 0.0, 0.2], [2.0, 0.0, 0.5], [40.0, 0.0, 1.0], [40.0, 0.0, 2.0], [5.0, 1.0, -0.1]])
     assert df_scene.near_ground(xyz).tolist() == [True, False, True, False, True]

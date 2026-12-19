@@ -133,7 +133,8 @@ class DrivingForwardBackend:
 
     def __init__(self, df_root: str, weights: str, device: str = "cuda", fp16: bool = False,
                  min_footprint: float = 0.5, min_opacity: float = 0.0, zfar: float = 200.0,
-                 edge_threshold: float = 0.08, road_memory: float = 12.0):
+                 edge_threshold: float = 0.08, road_memory: float = 12.0, road_fill: float = 0.6,
+                 max_view_angle: float = 78.0):
         import torch
 
         from . import df_scene
@@ -146,6 +147,8 @@ class DrivingForwardBackend:
         self.zfar = zfar
         self.edge_threshold = float(edge_threshold)
         self.road_memory = float(road_memory)
+        self.road_fill = float(road_fill)
+        self.max_view_angle = float(max_view_angle)
         self._scene = df_scene
         self.memory = df_scene.GroundMemory(radius=self.road_memory) if self.road_memory > 0 else None
         self._builds = 0
@@ -196,7 +199,8 @@ class DrivingForwardBackend:
     def describe(self) -> dict:
         return {"backend": self.name, "input_size": [self.width, self.height], "fp16": self.fp16,
                 "min_footprint": self.min_footprint, "edge_threshold": self.edge_threshold,
-                "road_memory": self.road_memory}
+                "road_memory": self.road_memory, "road_fill": self.road_fill,
+                "max_view_angle": self.max_view_angle}
 
     def build(self, images: np.ndarray, K: np.ndarray, cam2ego: np.ndarray,
               ego2global: Optional[np.ndarray] = None, stamp_us: Optional[int] = None) -> dict:
@@ -260,6 +264,17 @@ class DrivingForwardBackend:
                 footprint = flat_depth / K4[:, 0, 0].view(n, 1)
                 scale = torch.maximum(scale, (self.min_footprint * footprint)[..., None])
 
+            road = self._scene.near_ground(xyz)
+            spacing, facing = self._scene.surface_shape(xyz.reshape(n, h, w, 3), c2e[:, :3, 3])
+            spacing, facing = spacing.reshape(n, -1), facing.reshape(n, -1)
+            if self.road_fill > 0:
+                # A camera sees the road at a shallow angle, so neighbouring road pixels land
+                # 10-20 cm apart while each Gaussian is about 1 cm: from above, the road falls
+                # apart into thin lines. Make road Gaussians wide enough to meet their neighbours.
+                fill = (self.road_fill * spacing).clamp_max(0.4)
+                fill = torch.where(road, fill, torch.zeros_like(fill))
+                scale = torch.maximum(scale, fill[..., None])
+
             keep = (flat_depth > 0) & (self.mask.reshape(n, -1) > 0.5)
             if self.min_opacity > 0:
                 keep &= opacity[..., 0] >= self.min_opacity
@@ -269,9 +284,17 @@ class DrivingForwardBackend:
                 # behind it, and show up from a new viewpoint as streaks in mid-air. Drop them,
                 # except on the road, where a steep depth change is just the shallow view angle.
                 streak = self._scene.depth_edge_mask(depth, self.edge_threshold).reshape(n, -1)
-                streak &= ~self._scene.near_ground(xyz)
+                streak &= ~road
                 edges = int((streak & keep).sum())
                 keep &= ~streak
+            grazing = 0
+            if self.max_view_angle > 0:
+                # Walls and vehicles a camera saw almost edge-on are smeared over many metres
+                # per pixel; from the chase camera they become curtains of stripes. Drop them
+                # and leave the hole to the repaint. The road is exempt: it is always grazing.
+                steep = (facing < float(np.cos(np.radians(self.max_view_angle)))) & ~road
+                grazing = int((steep & keep).sum())
+                keep &= ~steep
             scene = {
                 "xyz": xyz[keep].contiguous(),
                 "rot": rot[keep].contiguous(),
@@ -286,8 +309,8 @@ class DrivingForwardBackend:
                     remembered = int(extra["xyz"].shape[0])
                     scene = {k: torch.cat([scene[k], extra[k]]) for k in self._scene.KEYS}
             if self._builds % 50 == 0:
-                _log("scene %d: %d Gaussians, %d dropped at depth edges, %d remembered road"
-                     % (self._builds, scene["xyz"].shape[0], edges, remembered))
+                _log("scene %d: %d Gaussians, dropped %d at depth edges and %d seen edge-on, "
+                     "%d remembered road" % (self._builds, scene["xyz"].shape[0], edges, grazing, remembered))
             self._builds += 1
             return scene
 

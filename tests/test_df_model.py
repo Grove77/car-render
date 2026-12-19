@@ -46,7 +46,8 @@ def backend(tmp_path_factory):
     torch.save(GaussianNetwork(rgb_dim=3, depth_dim=1).state_dict(), str(weights / "gs_net.pth"))
     # Scene clean-up off: these tests address Gaussians by the pixel they came from.
     model = df_model.DrivingForwardBackend(str(paths.DF_ROOT), str(weights), device="cpu", min_footprint=0.5,
-                                           edge_threshold=0.0, road_memory=0.0)
+                                           edge_threshold=0.0, road_memory=0.0, road_fill=0.0,
+                                           max_view_angle=0.0)
     model.weights_dir = weights
     return model
 
@@ -151,6 +152,7 @@ def test_build_with_edge_dropping_and_road_memory(backend, rig, fake_dataset):
     later = feed.load_rig(rig.stamp_us + 400_000)
     plain = backend.build(rig.images, rig.K, rig.cam2ego)["xyz"].shape[0]
     backend.edge_threshold, backend.memory = 0.08, df_scene.GroundMemory(radius=12.0)
+    backend.road_fill, backend.max_view_angle = 0.6, 78.0
     try:
         first = backend.build(rig.images, rig.K, rig.cam2ego, ego2global=rig.ego2global, stamp_us=rig.stamp_us)
         assert 0 < first["xyz"].shape[0] <= plain
@@ -165,6 +167,7 @@ def test_build_with_edge_dropping_and_road_memory(backend, rig, fake_dataset):
         assert backend.build(rig.images, rig.K, rig.cam2ego)["xyz"].shape[0] == first["xyz"].shape[0]
     finally:
         backend.edge_threshold, backend.memory = 0.0, None
+        backend.road_fill, backend.max_view_angle = 0.0, 0.0
 
 
 def test_batched_sh_rotation_equals_upstream_per_camera(backend, rig):

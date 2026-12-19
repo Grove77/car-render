@@ -44,6 +44,27 @@ def depth_edge_mask(depth: torch.Tensor, threshold: float) -> torch.Tensor:
     return (far - near) > threshold * near
 
 
+def surface_shape(xyz: torch.Tensor, origin: torch.Tensor):
+    """Spacing to the neighbouring pixels' points, and how squarely the camera saw each surface.
+
+    xyz: [N, H, W, 3] points of each camera's pixels; origin: [N, 3] camera centres.
+    Returns spacing [N, H, W] (metres, larger of the two neighbour distances) and facing
+    [N, H, W]: |cos| of the angle between the viewing ray and the surface normal, 1 for a
+    surface seen head-on, near 0 for one seen edge-on.
+    """
+    right = F.pad(xyz[:, :, 1:] - xyz[:, :, :-1], (0, 0, 0, 1), mode="replicate")
+    down = F.pad((xyz[:, 1:] - xyz[:, :-1]).permute(0, 3, 1, 2), (0, 0, 0, 1), mode="replicate").permute(0, 2, 3, 1)
+    spacing = torch.maximum(right.norm(dim=-1), down.norm(dim=-1))
+    normal = torch.stack([
+        right[..., 1] * down[..., 2] - right[..., 2] * down[..., 1],
+        right[..., 2] * down[..., 0] - right[..., 0] * down[..., 2],
+        right[..., 0] * down[..., 1] - right[..., 1] * down[..., 0],
+    ], dim=-1)
+    ray = xyz - origin[:, None, None, :]
+    facing = (normal * ray).sum(dim=-1).abs() / (normal.norm(dim=-1) * ray.norm(dim=-1)).clamp_min(1e-9)
+    return spacing, facing
+
+
 def quat_multiply(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """Hamilton product a * b of (w, x, y, z) quaternions; a: [4], b: [M, 4]."""
     aw, ax, ay, az = a[0], a[1], a[2], a[3]
