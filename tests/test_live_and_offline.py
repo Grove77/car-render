@@ -157,6 +157,11 @@ def test_offline_clip_and_reuse(fake_dataset, tmp_path, monkeypatch):
     assert reused["mean_share_seen_by_cameras"] == summary["mean_share_seen_by_cameras"]
     assert (out / "clip_fake.mp4").stat().st_size > 10_000
 
+    # Asking for another size with saved renders: the renders' size wins.
+    assert offline_clip.main(["--out", str(out), "--reuse-renders", "--repaint", "none", "--tag", "size",
+                              "--width", "1024", "--height", "576", "--stills", "1"]) == 0
+    assert cv2.imread(str(out / "frame_00000_size.png")).shape[:2] == (288 * 2, 512 * 2)
+
     # Third run: a model invents the unseen parts (here a stand-in that paints them magenta).
     from car_render.repaint.inpaint import HoleInpainter
     runs = []

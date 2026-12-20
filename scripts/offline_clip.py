@@ -77,17 +77,23 @@ def main(argv=None) -> int:
     renders_dir.mkdir(parents=True, exist_ok=True)
     suffix = ("_" + args.tag) if args.tag else ""
 
+    if args.reuse_renders:
+        saved = sorted(renders_dir.glob("frame_*.npz"))
+        if not saved:
+            raise SystemExit("no saved renders in %s: run once without --reuse-renders first" % renders_dir)
+        with np.load(str(saved[0])) as data:
+            height, width = data["rgb"].shape[:2]
+        if (width, height) != (args.width, args.height):
+            print("saved renders are %dx%d: using that size instead of %dx%d" % (width, height, args.width, args.height))
+            args.width, args.height = width, height
+        count, feed, splat = len(saved), None, None
+
     composer = make_composer(args)
     chase = composer.chase
     size = (chase.width, chase.height)
     splat_ms = {"build": [], "render": []}
 
-    if args.reuse_renders:
-        saved = sorted(renders_dir.glob("frame_*.npz"))
-        if not saved:
-            raise SystemExit("no saved renders in %s: run once without --reuse-renders first" % renders_dir)
-        count, feed, splat = len(saved), None, None
-    else:
+    if not args.reuse_renders:
         feed = make_feed(args)
         start_us = feed.start_us + int(args.start * 1e6)
         count = int(min(args.seconds, (feed.end_us - start_us) / 1e6) * args.fps)
