@@ -156,3 +156,28 @@ def test_offline_clip_and_reuse(fake_dataset, tmp_path, monkeypatch):
     assert reused["frames"] == 12 and reused["reused_renders"] and reused["repaint"] == "fake"
     assert reused["mean_share_seen_by_cameras"] == summary["mean_share_seen_by_cameras"]
     assert (out / "clip_fake.mp4").stat().st_size > 10_000
+
+    # Third run: a model invents the unseen parts (here a stand-in that paints them magenta).
+    from car_render.repaint.inpaint import HoleInpainter
+    runs = []
+
+    def paint(self, image, mask):
+        runs.append(int(mask.sum()))
+        return np.full_like(image, (255, 0, 255))
+    monkeypatch.setattr(HoleInpainter, "_load", staticmethod(lambda repo, device: (repo, device)))
+    monkeypatch.setattr(HoleInpainter, "_run", paint)
+    options = ["--out", str(out), "--reuse-renders", "--repaint", "none", "--temporal-keep", "0", "--stills", "12"]
+    assert offline_clip.main(options + ["--inpaint", "sd15", "--tag", "invent"]) == 0
+    invented = json.loads((out / "summary_invent.json").read_text())
+    assert invented["inpaint"] == "sd15" and reused["inpaint"] == "none"
+    assert invented["mean_share_seen_by_cameras"] == summary["mean_share_seen_by_cameras"]
+    assert 1 <= len(runs) < 12                     # kept between frames, not invented twelve times
+    assert runs[0] == max(runs)                    # the first frame is the big one
+    final = cv2.cvtColor(cv2.imread(str(out / "frame_00011_invent.png")), cv2.COLOR_BGR2RGB)[288:, 512:]
+    magenta = (np.abs(final.astype(int) - (255, 0, 255)).max(axis=2) < 40).mean()
+    assert magenta > 0.05                          # and the last frame still shows the invention
+
+    kept_runs = len(runs)
+    del runs[:]
+    assert offline_clip.main(options + ["--inpaint", "sd15", "--inpaint-fresh", "--tag", "fresh"]) == 0
+    assert len(runs) == 12 > kept_runs             # from scratch in every frame

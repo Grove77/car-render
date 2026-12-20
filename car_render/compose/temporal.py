@@ -50,25 +50,7 @@ class TemporalBlender:
             self._remember(out, guide, cam2global)
             return out
 
-        # Where was each of this frame's pixels in the previous frame?
-        # A pixel with ray r and depth d is the point d * r; in the previous camera it is
-        # d * (R r) + t. Everything below is float32 and one pass per image for speed.
-        cur2prev = (invert_pose(self._prev_cam2global) @ cam2global).astype(np.float32)
-        h, w = self._shape
-        d = depth.reshape(-1)
-        rotated = self._rays @ cur2prev[:3, :3].T
-        z = rotated[:, 2] * d + cur2prev[2, 3]
-        inv_z = 1.0 / np.where(z > 0.05, z, np.float32(1.0))
-        # Pixel centres sit at +0.5 in our convention and at integers in OpenCV's.
-        fx, fy, cx, cy = (np.float32(v) for v in (self.K[0, 0], self.K[1, 1], self.K[0, 2] - 0.5, self.K[1, 2] - 0.5))
-        map_x = ((rotated[:, 0] * d + cur2prev[0, 3]) * inv_z * fx + cx).reshape(h, w)
-        map_y = ((rotated[:, 1] * d + cur2prev[1, 3]) * inv_z * fy + cy).reshape(h, w)
-        usable = (z.reshape(h, w) > 0.05) & (map_x >= 0) & (map_x <= w - 1) & (map_y >= 0) & (map_y <= h - 1)
-        if self.static_mask is not None:
-            np.copyto(map_x, self._identity[0], where=self.static_mask)
-            np.copyto(map_y, self._identity[1], where=self.static_mask)
-            usable |= self.static_mask
-
+        map_x, map_y, usable = self._mapping(depth, cam2global)
         prev_out = cv2.remap(self._prev_out, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         prev_guide = cv2.remap(self._prev_guide, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
@@ -83,6 +65,42 @@ class TemporalBlender:
         blended = cv2.add(out, delta, dtype=cv2.CV_8U)              # rounds and clamps to 0..255
         self._remember(blended, guide, cam2global)
         return blended
+
+    def flow_from_previous(self, depth: np.ndarray, cam2global: np.ndarray):
+        """Where each pixel of this view was in the previous frame.
+
+        Returns (map_x, map_y, usable): ``cv2.remap(previous, map_x, map_y, ...)`` moves any
+        picture of the previous frame into this view, and ``usable`` marks the pixels that
+        were inside the previous frame. None before the first frame. Works with blending
+        switched off as well.
+        """
+        if self._prev_out is None:
+            return None
+        return self._mapping(depth, np.asarray(cam2global, dtype=np.float64))
+
+    def _mapping(self, depth: np.ndarray, cam2global: np.ndarray):
+        # Where was each of this frame's pixels in the previous frame?
+        # A pixel with ray r and depth d is the point d * r; in the previous camera it is
+        # d * (R r) + t. Everything below is float32 and one pass per image for speed.
+        cur2prev = (invert_pose(self._prev_cam2global) @ cam2global).astype(np.float32)
+        h, w = self._shape
+        d = depth.reshape(-1)
+        rotated = self._rays @ cur2prev[:3, :3].T
+        z = rotated[:, 2] * d + cur2prev[2, 3]
+        inv_z = 1.0 / np.where(z > 0.05, z, np.float32(1.0))
+        # Pixel centres sit at +0.5 in our convention and at integers in OpenCV's.
+        fx, fy, cx, cy = (np.float32(v) for v in (self.K[0, 0], self.K[1, 1], self.K[0, 2] - 0.5, self.K[1, 2] - 0.5))
+        map_x = ((rotated[:, 0] * d + cur2prev[0, 3]) * inv_z * fx + cx).reshape(h, w)
+        map_y = ((rotated[:, 1] * d + cur2prev[1, 3]) * inv_z * fy + cy).reshape(h, w)
+        # Up to half a pixel outside still belongs to the border pixel (and rounding puts the
+        # outermost row and column a hair outside when the camera has not moved).
+        usable = ((z.reshape(h, w) > 0.05) & (map_x >= -0.5) & (map_x <= w - 0.5)
+                  & (map_y >= -0.5) & (map_y <= h - 0.5))
+        if self.static_mask is not None:
+            np.copyto(map_x, self._identity[0], where=self.static_mask)
+            np.copyto(map_y, self._identity[1], where=self.static_mask)
+            usable |= self.static_mask
+        return map_x, map_y, usable
 
     def _remember(self, out: np.ndarray, guide: np.ndarray, cam2global: np.ndarray) -> None:
         self._prev_out = out

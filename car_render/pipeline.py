@@ -23,7 +23,7 @@ from .timing import StageTimer
 @dataclass
 class ComposedFrame:
     raw: np.ndarray        # splat render, holes left black
-    filled: np.ndarray     # holes filled and car drawn: what the repaint model receives
+    filled: np.ndarray     # holes filled (or invented) and car drawn: what the repaint model receives
     repainted: np.ndarray  # straight out of the repaint model
     final: np.ndarray      # after the car is redrawn and frames are steadied
     coverage: float        # share of pixels the cameras actually saw
@@ -33,9 +33,10 @@ class ViewComposer:
     """Everything between the splat render and the finished frame."""
 
     def __init__(self, chase: ChaseCamera, repainter, temporal_keep: float = 0.65,
-                 redraw_car: bool = True, timer: Optional[StageTimer] = None):
+                 redraw_car: bool = True, timer: Optional[StageTimer] = None, inpainter=None):
         self.chase = chase
         self.repainter = repainter
+        self.inpainter = inpainter          # optional: invents what no camera saw
         self.redraw_car = redraw_car
         self.timer = timer or StageTimer()
         cam2ego, K, w, h = chase.cam2ego, chase.K, chase.width, chase.height
@@ -45,6 +46,8 @@ class ViewComposer:
 
     def reset(self) -> None:
         self.temporal.reset()
+        if self.inpainter is not None:
+            self.inpainter.reset()
 
     def compose(self, render: SplatRender, cam2global: np.ndarray,
                 reference: Optional[np.ndarray] = None) -> ComposedFrame:
@@ -52,6 +55,12 @@ class ViewComposer:
         with timer.stage("fill"):
             filled, depth, valid = self.filler(render.rgb, render.alpha, render.depth)
             filled, depth = self.car.paste(filled, depth)
+        if self.inpainter is not None:
+            with timer.stage("inpaint"):
+                # Knowing how the picture moved since the last frame lets the inpainter keep
+                # what it invented then, instead of changing its mind every frame.
+                flow = self.temporal.flow_from_previous(depth, cam2global)
+                filled = self.inpainter(filled, ~valid, flow, protect=self.car.mask)
         with timer.stage("repaint"):
             repainted = self.repainter(filled, reference)
         with timer.stage("steady"):

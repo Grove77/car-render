@@ -19,17 +19,20 @@ six cameras ──> DrivingForward ──> render from a virtual ──> fill ho
    kind of render, repaints the frame. It invents what is missing, so expect hallucinations.
 5. Each frame is blended with the previous one, moved to where it belongs now, to reduce flicker.
 
+Optionally (`--inpaint sd15`), a Stable Diffusion inpainting model replaces the blurred fill of step 3: it
+invents the areas no camera saw. What it invented is kept from frame to frame and moved with the scene; only
+areas that newly come into view are invented. See `car_render/repaint/inpaint.py`.
+
 ## Status
 
 | Part | State |
 | --- | --- |
 | Camera feed, chase camera, hole fill, car, frame steadying, worker process, live server, viewer, offline clip script | Run and tested on this PC with synthetic data |
-| DrivingForward wrapper (`car_render/splat/df_model.py`) | Run on CPU through the real network code with random weights and a stand-in rasterizer. **Not yet run with the real weights, the real rasterizer or a GPU** |
-| Difix wrapper (`car_render/repaint/difix.py`) | Written against Difix's pipeline source. **Never run** |
-| `infra/bootstrap.sh` | Syntax-checked only. **Never run** |
-| Picture quality and speed of the real pipeline | **Unknown** until the steps under "Cloud" are done |
-
-The first run on a GPU machine will likely need fixes in the three untested parts.
+| `infra/bootstrap.sh`, DrivingForward wrapper, Difix (`--repaint difix`), offline clip script | Run on a rented RTX GPU with the real weights and nuScenes mini |
+| `--repaint difix_ref` | Fails on the GPU machine, cause not yet found |
+| Inpainting of unseen areas (`--inpaint`) | `sd15` run on this PC's CPU on single stills and a simulated camera move. **Not yet run on the GPU or on a real drive**; `sdxl` never run |
+| Live server on the GPU machine | **Not yet run** |
+| Picture quality | Recognisable but soft; large parts of the chase view are not seen by any camera |
 
 ## Try it on this PC (no GPU, no downloads)
 
@@ -110,6 +113,9 @@ The page shows frames per second, how far the picture lags behind the cameras, a
 | `--road-fill 0.6` | Grows road points towards their neighbours so the road looks solid from above. 0 turns it off |
 | `--max-view-angle 78` | Drops surfaces other than the road that their camera saw nearly edge-on, which smear into stripes. 0 keeps them |
 | `--repaint-strength 199` | Difix timestep: how large a correction its single step makes. It was trained at 199; higher values are experimental |
+| `--inpaint sd15` / `sdxl` / `none` | A Stable Diffusion inpainting model invents the parts no camera saw, instead of the blurred fill. What it paints is made up. Off by default, and meant for offline clips: it runs a 20-step diffusion model, which is far too slow for the live view |
+| `--inpaint-fresh` | Invent the unseen parts again in every frame. Sharper stills, but the invented parts change from frame to frame |
+| `--inpaint-steps 20`, `--inpaint-prompt "..."` | Denoising steps, and a description of what the invented parts should show |
 | `--temporal-keep 0.65` | How much of the previous frame is kept where frames agree. 0 turns steadying off |
 | `--fp16`, `--compile` | Half precision and `torch.compile` for the repaint model |
 | `--width 512 --height 288` | Output size. Difix cost grows with pixel count |
@@ -128,11 +134,12 @@ car_render/
     ipm_backend.py     CPU flat-road stand-in used by tests and the local demo
   compose/             hole fill, car sprite, frame steadying
   repaint/difix.py     Difix wrapper
+  repaint/inpaint.py   optional Stable Diffusion inpainting of the areas no camera saw
   pipeline.py          frame composer and the live two-thread pipeline
   serve/               WebSocket server and the viewer page
 scripts/               offline_clip.py, local_demo.py
 infra/bootstrap.sh     cloud machine setup
-tests/                 38 tests, including a synthetic dataset in nuScenes format
+tests/                 CPU tests, including a synthetic dataset in nuScenes format
 third_party/           DrivingForward and Difix3D as git submodules
 ```
 
@@ -150,3 +157,5 @@ Both models and the dataset restrict commercial use. This is a research prototyp
 - DrivingForward: MIT. Its pretrained weights were trained on nuScenes.
 - Difix weights (`nvidia/difix`, `nvidia/difix_ref`): NVIDIA licence, non-commercial use only.
 - nuScenes: CC BY-NC-SA 4.0, non-commercial, registration required.
+- Inpainting models, downloaded on first use of `--inpaint`: `stable-diffusion-v1-5/stable-diffusion-inpainting`
+  (CreativeML OpenRAIL-M, about 2 GB) and `diffusers/stable-diffusion-xl-1.0-inpainting-0.1` (OpenRAIL++, about 7 GB).

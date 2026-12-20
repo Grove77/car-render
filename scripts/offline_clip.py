@@ -99,6 +99,9 @@ def main(argv=None) -> int:
     video_path = out / ("clip%s.mp4" % suffix)
     writer = imageio.get_writer(str(video_path), fps=args.fps, codec="libx264", quality=8)
     still_every = max(count // max(args.stills, 1), 1)
+    filled_label = "holes filled + car"
+    if composer.inpainter is not None:
+        filled_label = "holes invented (%s) + car" % composer.inpainter.name
     coverage = []
     began = time.time()
     try:
@@ -122,7 +125,7 @@ def main(argv=None) -> int:
             coverage.append(frame.coverage)
             grid = np.vstack([
                 np.hstack([label(front, "front camera"), label(frame.raw, "3D model, chase view")]),
-                np.hstack([label(frame.filled, "holes filled + car"),
+                np.hstack([label(frame.filled, filled_label),
                            label(frame.final, "final (%s)" % composer.repainter.name)]),
             ])
             writer.append_data(grid)
@@ -143,6 +146,8 @@ def main(argv=None) -> int:
         "fps": args.fps,
         "backend": args.backend,
         "repaint": composer.repainter.name,
+        "inpaint": composer.inpainter.name if composer.inpainter is not None else "none",
+        "inpaint_model_runs": composer.inpainter.runs if composer.inpainter is not None else 0,
         "reused_renders": args.reuse_renders,
         "mean_share_seen_by_cameras": round(float(np.mean(coverage)), 3),
         "mean_ms_per_stage": stages,

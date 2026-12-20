@@ -158,6 +158,14 @@ def add_pipeline_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--repaint-strength", type=int, default=199,
                         help="Difix timestep, 1-999: how large a correction its single step makes. It was "
                              "trained at 199; higher changes the picture more (experimental)")
+    parser.add_argument("--inpaint", default="none",
+                        help="model that invents what no camera saw: none, sd15, sdxl, or a Hugging Face "
+                             "repository with an inpainting pipeline")
+    parser.add_argument("--inpaint-steps", type=int, default=20, help="denoising steps of the inpainting model")
+    parser.add_argument("--inpaint-fresh", action="store_true",
+                        help="invent the unseen parts from scratch in every frame instead of keeping the "
+                             "previous frame's invention: sharper stills, flickering video")
+    parser.add_argument("--inpaint-prompt", default=None, help="what the invented parts should show")
     parser.add_argument("--temporal-keep", type=float, default=0.65,
                         help="share of the previous frame kept where frames agree (0 = off)")
     parser.add_argument("--width", type=int, default=512)
@@ -177,7 +185,15 @@ def make_composer(args: argparse.Namespace) -> ViewComposer:
     repaint_options = {}
     if args.repaint in ("difix", "difix_ref"):
         repaint_options = {"fp16": args.fp16, "compile_unet": args.compile, "timestep": args.repaint_strength}
-    return ViewComposer(chase, make_repainter(args.repaint, **repaint_options), temporal_keep=args.temporal_keep)
+    inpainter = None
+    if args.inpaint != "none":
+        from ..repaint.inpaint import HoleInpainter
+        options = {"steps": args.inpaint_steps, "keep": not args.inpaint_fresh}
+        if args.inpaint_prompt:
+            options["prompt"] = args.inpaint_prompt
+        inpainter = HoleInpainter(args.inpaint, **options)
+    return ViewComposer(chase, make_repainter(args.repaint, **repaint_options), temporal_keep=args.temporal_keep,
+                        inpainter=inpainter)
 
 
 def make_splat(args: argparse.Namespace) -> SplatClient:
